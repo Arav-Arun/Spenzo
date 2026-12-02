@@ -6,7 +6,10 @@ Sources are free and need no keys:
 - Mutual funds: mfapi.in (AMFI's daily NAVs)
 Each price is cached for 15 minutes; a portfolio report doesn't need ticks.
 """
+import re
 import time
+
+import httpx
 
 from server.core import http
 
@@ -58,18 +61,55 @@ OLD_NAMES = {"zomato": "Eternal", "policybazaar": "PB Fintech", "policy bazaar":
              "hdfc ltd": "HDFC Bank", "hdfc limited": "HDFC Bank"}
 
 
+TICKER = re.compile(r"^[A-Za-z0-9&-]{1,20}$")
+
+
+def _search_quotes(search: str) -> list[dict] | None:
+    """Yahoo's search, trying both of its hosts. None if neither answered properly: Yahoo
+    rate-limits and sometimes returns an empty result to shared cloud IPs like Render's."""
+    for host in ("query2", "query1"):
+        try:
+            resp = http.get(f"https://{host}.finance.yahoo.com/v1/finance/search",
+                            params={"q": search, "quotesCount": 8, "newsCount": 0})
+            quotes = resp.json().get("quotes") if resp.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            quotes = None
+        if quotes:
+            return quotes
+    return None
+
+
+def _ticker(search: str) -> dict | None:
+    """Look a ticker up directly on NSE, then BSE ("TCS" -> TCS.NS), when search comes back empty."""
+    if not TICKER.match(search.strip()):
+        return None
+    for suffix in (".NS", ".BO"):
+        symbol = search.strip().upper() + suffix
+        try:
+            meta = http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+                            params={"interval": "1d", "range": "5d"}).json()["chart"]["result"][0]["meta"]
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+            continue
+        if meta.get("regularMarketPrice"):
+            return {"symbol": symbol, "name": meta.get("longName") or meta.get("shortName") or symbol}
+    return None
+
+
 def find_stock(query: str) -> dict:
     """Best NSE (else BSE) match for a company name or ticker."""
     def fetch():
         search = OLD_NAMES.get(query.strip().lower(), query)
-        quotes = http.get("https://query2.finance.yahoo.com/v1/finance/search",
-                          params={"q": search, "quotesCount": 8, "newsCount": 0}).json().get("quotes", [])
+        quotes = _search_quotes(search) or []
         indian = [q for q in quotes if q.get("exchange") in ("NSI", "BSE") and q.get("quoteType") in ("EQUITY", "ETF")]
         indian.sort(key=lambda q: q["exchange"] != "NSI")
-        if not indian:
-            raise ValueError(f"Couldn't find an Indian stock called '{query}'.")
-        q = indian[0]
-        return {"symbol": q["symbol"], "name": q.get("longname") or q.get("shortname") or q["symbol"]}
+        if indian:
+            q = indian[0]
+            return {"symbol": q["symbol"], "name": q.get("longname") or q.get("shortname") or q["symbol"]}
+        found = _ticker(search)
+        if found:
+            return found
+        raise ValueError(f"Couldn't find an Indian stock called '{query}'. Try the NSE ticker (like TCS) "
+                         "or the full company name.")
     return _cached(f"find_stock:{query.lower()}", fetch, ttl=24 * 3600)
 
 

@@ -70,15 +70,30 @@ async def handle(m: dict) -> None:
             await whatsapp.send(m["phone"], reply, reply_to=m["id"])
     except TimeoutError:
         log.error("Timed out answering %s", m["phone"])
-        await whatsapp.send(m["phone"], Reply("⏱️ That took too long. Please try again!"))
+        await _apologise(m["phone"], "⏱️ That took too long. Please try again!")
     except Exception:
         log.exception("Failed to answer %s", m["phone"])
-        await whatsapp.send(m["phone"], Reply("⚠️ Something went wrong on my side. Please try again!"))
+        await _apologise(m["phone"], "⚠️ Something went wrong on my side. Please try again!")
+
+
+async def _apologise(phone: str, text: str) -> None:
+    try:
+        await whatsapp.send(phone, Reply(text))
+    except Exception:   # WhatsApp itself is unreachable: the log is all that's left
+        log.exception("Couldn't tell %s something went wrong", phone)
 
 
 @app.get("/")
 def health():
-    """Uptime pings land here, so a sleeping free-tier database wakes before users arrive."""
+    """Uptime pings and Render's health check land here. It never touches the database: a ping
+    every few minutes would keep Neon's free compute awake around the clock and use up its
+    monthly hours, after which every reply fails. Neon wakes in about a second on the next message."""
+    return {"service": brand.NAME, "ok": True}
+
+
+@app.get("/health/db")
+def health_db():
+    """A deep check that also queries the database. For people, not uptime monitors."""
     try:
         db.value("select 1")
         database = "ok"

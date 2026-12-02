@@ -151,8 +151,13 @@ async def send(to: str, reply: Reply, reply_to: str = "") -> bool:
             main.append(payload_for(to, Reply(reply.text or "📊", reply.buttons, reply.link)))
         ok = True
         for payload in before + main + after:
-            resp = await client.post(f"{_graph()}/{env('WHATSAPP_PHONE_NUMBER_ID')}/messages",
-                                     headers=_headers(), json=payload)
+            try:
+                resp = await client.post(f"{_graph()}/{env('WHATSAPP_PHONE_NUMBER_ID')}/messages",
+                                         headers=_headers(), json=payload)
+            except httpx.HTTPError as e:   # a timeout or dropped connection: log it, try the rest
+                log.error("WhatsApp send (%s) failed: %r", payload["type"], e)
+                ok = False
+                continue
             if resp.is_error:
                 log.error("WhatsApp send (%s) failed %s: %s", payload["type"], resp.status_code, resp.text[:300])
                 ok = False
@@ -167,8 +172,11 @@ async def typing(message_id: str, show: bool = True) -> None:
     body = {"messaging_product": "whatsapp", "status": "read", "message_id": message_id}
     if show:
         body["typing_indicator"] = {"type": "text"}
-    async with httpx.AsyncClient(timeout=10) as client:
-        await client.post(f"{_graph()}/{env('WHATSAPP_PHONE_NUMBER_ID')}/messages", headers=_headers(), json=body)
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            await client.post(f"{_graph()}/{env('WHATSAPP_PHONE_NUMBER_ID')}/messages", headers=_headers(), json=body)
+    except httpx.HTTPError as e:   # only cosmetic: never let it fail the reply
+        log.warning("WhatsApp typing indicator failed: %r", e)
 
 
 async def download(media_id: str) -> tuple[bytes, str]:

@@ -4,6 +4,7 @@ Spenzo reports facts about a portfolio and never recommends buying or selling.
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from difflib import SequenceMatcher
 
 from server import db, markets
 from server.core import check_date, current_user, today
@@ -14,8 +15,10 @@ FUND_WORDS = ("fund", "flexi cap", "large cap", "mid cap", "small cap", "elss", 
 
 
 def _goal(name: str) -> dict:
-    found = db.row("select * from goals where phone = %s and name ilike %s order by created_at limit 1",
-                   current_user(), f"%{name.strip()}%")
+    # An exact name beats a partial one; ties go to the oldest goal, so the same goal wins every time.
+    found = db.row("select * from goals where phone = %s and name ilike %s "
+                   "order by lower(name) = lower(%s) desc, created_at, id limit 1",
+                   current_user(), f"%{name.strip()}%", " ".join(name.split()))
     if not found:
         names = ", ".join(g["name"] for g in _goals()) or "none yet"
         raise ValueError(f"No goal called '{name}'. Your goals: {names}.")
@@ -46,15 +49,39 @@ def _goal_name(name: str) -> str:
     return name[:1].upper() + name[1:] if name.islower() else name
 
 
-def add_goal(name: str, target: float, deadline: str = "") -> dict:
-    """Start a savings goal ("Goa trip, ₹30,000 by March"). deadline YYYY-MM-DD, optional."""
+def _same_goal(g: dict, name: str, target: float, deadline: str) -> bool:
+    """ "Reduce cigg spending" and "Reduce cigarette spending" for the same ₹10,000: one goal."""
+    similar = SequenceMatcher(None, g["name"].lower(), name.lower()).ratio() >= 0.75
+    return similar or (g["target"] == round(target, 2) and bool(deadline) and g["deadline"] == deadline)
+
+
+def add_goal(name: str, target: float, deadline: str = "", separate: bool = False) -> dict:
+    """Start a savings goal ("Goa trip, ₹30,000 by March"). deadline YYYY-MM-DD, optional.
+    If a goal with this name exists, its target and deadline are updated instead (money saved
+    toward it stays). To put money toward a goal, use add_to_goal, not this. separate=true only
+    when the user clearly wants a second goal that looks like one they already have."""
     if target <= 0:
         raise ValueError("Target must be more than zero.")
     if deadline:
         check_date(deadline, future_days=365 * 30, past_days=0)
-    return _progress(db.row("insert into goals (phone, name, target, deadline, created_at) "
-                            "values (%s, %s, %s, %s, %s) returning *",
-                            current_user(), _goal_name(name), round(target, 2), deadline or None, today()))
+    name = _goal_name(name)
+    with db.transaction():
+        existing = db.row("select id from goals where phone = %s and lower(name) = lower(%s) "
+                          "order by created_at, id limit 1 for update", current_user(), name)
+        if not existing and not separate:
+            twin = next((g for g in _goals() if _same_goal(g, name, target, deadline)), None)
+            if twin:
+                raise ValueError(f"There's already a goal called '{twin['name']}' (₹{twin['target']:,.0f}, "
+                                 f"₹{twin['saved']:,.0f} saved). To change it, call add_goal with that exact "
+                                 "name; to add money, use add_to_goal. Only if the user clearly wants a second, "
+                                 "separate goal, call add_goal again with separate=true.")
+        if existing:
+            updated = db.row("update goals set target = %s, deadline = coalesce(%s, deadline) where id = %s "
+                             "returning *", round(target, 2), deadline or None, existing["id"])
+            return _progress(updated) | {"already_existed": True}
+        return _progress(db.row("insert into goals (phone, name, target, deadline, created_at) "
+                                "values (%s, %s, %s, %s, %s) returning *",
+                                current_user(), name, round(target, 2), deadline or None, today()))
 
 
 def add_to_goal(name: str, amount: float) -> dict:
