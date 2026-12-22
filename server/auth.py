@@ -31,29 +31,34 @@ def _unb64(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
-def _version(phone: str) -> int:
-    return db.value("select session_version from users where phone = %s", phone) or 0
+def _sign(body: str) -> str:
+    return _b64(hmac.new(_secret, body.encode(), hashlib.sha256).digest())
+
+
+def _version(phone: str) -> int | None:
+    """None once the user has deleted their data."""
+    return db.value("select session_version from users where phone = %s", phone)
 
 
 def make_token(phone: str, purpose: str, seconds: int) -> str:
     body = _b64(json.dumps({"p": phone, "u": purpose, "e": int(time.time()) + seconds, "v": _version(phone)}).encode())
-    sig = _b64(hmac.new(_secret, body.encode(), hashlib.sha256).digest())
-    return f"{body}.{sig}"
+    return f"{body}.{_sign(body)}"
 
 
 def read_token(token: str, purpose: str) -> str:
     """The phone number a valid token belongs to, or ValueError."""
     try:
         body, sig = token.split(".")
-        good = _b64(hmac.new(_secret, body.encode(), hashlib.sha256).digest())
-        data = json.loads(_unb64(body))
-    except Exception:
+        genuine = hmac.compare_digest(sig.encode(), _sign(body).encode())
+        data = json.loads(_unb64(body)) if genuine else {}
+    except ValueError:   # not even shaped like a token
         raise ValueError("Invalid link.") from None
-    if not hmac.compare_digest(sig, good) or data.get("u") != purpose:
+    if data.get("u") != purpose:
         raise ValueError("Invalid link.")
     if data["e"] < time.time():
         raise ValueError("This link has expired. Ask Spenzo for a new one.")
-    if data["v"] != _version(data["p"]):
+    version = _version(data["p"])
+    if version is None or data["v"] != version:
         raise ValueError("You were signed out. Ask Spenzo for a new link.")
     return data["p"]
 

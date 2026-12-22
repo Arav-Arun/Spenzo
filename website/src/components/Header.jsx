@@ -16,7 +16,7 @@ export default function Header() {
         <nav className="hidden items-center gap-7 text-[15px] font-semibold text-muted md:flex">
           {LINKS.map(([label, href]) => <a key={href} href={href} className="transition-colors hover:text-ink">{label}</a>)}
         </nav>
-        <a href={whatsappLink('Hi')} target="_blank" rel="noreferrer"
+        <a href={whatsappLink()} target="_blank" rel="noreferrer"
           className="flex items-center gap-2 rounded-full bg-leaf-deep px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-ink sm:px-5">
           <WhatsAppIcon size={16} /> Say hi
         </a>

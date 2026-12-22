@@ -48,6 +48,10 @@ function SpendTab({ data }) {
   const { summary, daily, budgets } = data;
   const budgetFor = Object.fromEntries(budgets.map((b) => [b.category, b]));
   const top = summary.by_category[0]?.total || 1;
+  // Budgets with no row of their own yet: the overall one goes first, unspent categories last.
+  const spentOn = new Set(summary.by_category.map((c) => c.category));
+  const others = budgets.filter((b) => !spentOn.has(b.category)).map((b) => ({ category: b.category, total: b.spent }));
+  const rows = [...others.filter((c) => c.category === 'Total'), ...summary.by_category, ...others.filter((c) => c.category !== 'Total')];
   return (
     <div className="grid gap-4 lg:grid-cols-[1.3fr_1fr]">
       <Card>
@@ -56,13 +60,13 @@ function SpendTab({ data }) {
       </Card>
       <Card>
         <Label>Where it went</Label>
-        {summary.by_category.length ? (
+        {rows.length ? (
           <ul className="space-y-3.5">
-            {summary.by_category.map((c) => {
+            {rows.map((c) => {
               const b = budgetFor[c.category];
               return (
                 <li key={c.category}>
-                  <div className="mb-1 flex justify-between text-sm"><span>{c.category}</span><span className="font-semibold tabular">{inr(c.total)}</span></div>
+                  <div className="mb-1 flex justify-between text-sm"><span>{c.category === 'Total' ? 'All spending' : c.category}</span><span className="font-semibold tabular">{inr(c.total)}</span></div>
                   <Bar pct={b ? b.used_pct : (c.total / top) * 100} tone={b && b.used_pct >= 100 ? 'chilli' : b && b.used_pct >= 80 ? 'mango' : 'leaf'} />
                   {b && <p className="mt-1 text-xs text-muted">{b.used_pct}% of {inr(b.limit)} budget · {b.left > 0 ? `${inr(b.left)} left` : 'over budget'}</p>}
                 </li>
@@ -131,7 +135,7 @@ function SaveTab({ goals, portfolio }) {
       </Card>
       <Card>
         <Label>Investments</Label>
-        {!portfolio ? <Empty pose="nap">Loading prices…</Empty> : portfolio.holdings.length ? (
+        {!portfolio ? <Empty pose="nap">Loading prices…</Empty> : portfolio.failed ? <Empty pose="worried">Couldn’t load your investments. Refresh to try again.</Empty> : portfolio.holdings.length ? (
           <>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <span className="font-display text-3xl font-extrabold tabular">{inr(Math.round(portfolio.value))}</span>
@@ -150,7 +154,7 @@ function SaveTab({ goals, portfolio }) {
                 <li key={h.name} className="flex items-center justify-between gap-3 py-2.5">
                   <span className="min-w-0 truncate">{h.name}</span>
                   <span className="shrink-0 text-right tabular">
-                    {inr(Math.round(h.value))}
+                    {h.error ? <span className="text-xs text-muted">price unavailable</span> : inr(Math.round(h.value))}
                     {h.gain_pct !== undefined && <span className={`ml-2 text-xs ${h.gain_pct >= 0 ? 'text-leaf-deep' : 'text-chilli'}`}>{h.gain_pct >= 0 ? '+' : ''}{h.gain_pct}%</span>}
                   </span>
                 </li>
@@ -194,11 +198,11 @@ function ActivityTab({ recent, onDelete }) {
   );
 }
 
-export default function Dashboard({ data, portfolio, onDelete, initialTab = 'Spend' }) {
-  const [tab, setTab] = useState(initialTab);
+export default function Dashboard({ data, portfolio, onDelete }) {
+  const [tab, setTab] = useState(TABS[0]);
   const s = data.summary;
   const tiles = [
-    { label: 'Spent', value: inr(s.spent), sub: `${s.count} expenses` },
+    { label: 'Spent', value: inr(s.spent), sub: s.count === 1 ? '1 expense' : `${s.count} expenses` },
     { label: 'Income', value: s.income ? inr(s.income) : '—', sub: s.income ? 'this month' : 'say "salary 60k"' },
     { label: 'Left', value: s.left !== null && s.left !== undefined ? inr(s.left) : '—', sub: s.income ? `${Math.max(0, Math.round((s.left / s.income) * 100))}% of income` : '' },
     { label: 'Friends owe you', value: compactInr(data.debts.total_owed_to_you), sub: data.debts.they_owe_you.length === 1 ? '1 person' : `${data.debts.they_owe_you.length} people` },

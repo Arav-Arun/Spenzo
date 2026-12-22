@@ -28,7 +28,8 @@ def _cached(key: str, fetch, ttl: int = CACHE_SECONDS):
 
 # --- Currency --------------------------------------------------------------
 
-SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY", "₹": "INR", "rs": "INR", "rupees": "INR", "dollars": "USD"}
+SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY", "₹": "INR", "rs": "INR", "rupee": "INR", "rupees": "INR",
+           "dollar": "USD", "dollars": "USD"}
 
 
 def _rates() -> dict[str, float]:
@@ -39,17 +40,19 @@ def _rates() -> dict[str, float]:
     return _cached("rates", fetch, ttl=60)
 
 
-def inr_per(currency: str) -> float:
-    code = SYMBOLS.get(currency.strip().lower(), currency.strip().upper())
-    rate = _rates().get(code)
-    if not rate:
-        raise ValueError(f"I don't know the currency '{currency}'.")
-    return _rates()["INR"] / rate
+def currency_code(currency: str) -> str:
+    """"$", "dollars" and "usd" are all USD; nothing given means rupees."""
+    name = currency.strip().rstrip(".")
+    return SYMBOLS.get(name.lower(), name.upper()) or "INR"
 
 
 def to_inr(amount: float, currency: str) -> tuple[float, float]:
     """Convert to rupees. Returns (inr_amount, inr_per_unit)."""
-    per_unit = inr_per(currency)
+    rates = _rates()
+    rate = rates.get(currency_code(currency))
+    if not rate:
+        raise ValueError(f"I don't know the currency '{currency}'.")
+    per_unit = rates["INR"] / rate
     return round(amount * per_unit, 2), per_unit
 
 
@@ -79,6 +82,13 @@ def _search_quotes(search: str) -> list[dict] | None:
     return None
 
 
+def _chart_meta(symbol: str) -> dict:
+    """Yahoo's latest price for a symbol. The range must stay at one day: chartPreviousClose is the
+    close before the range starts, so with 5d it's last week's price, not yesterday's."""
+    return http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+                    params={"interval": "1d", "range": "1d"}).json()["chart"]["result"][0]["meta"]
+
+
 def _ticker(search: str) -> dict | None:
     """Look a ticker up directly on NSE, then BSE ("TCS" -> TCS.NS), when search comes back empty."""
     if not TICKER.match(search.strip()):
@@ -86,8 +96,7 @@ def _ticker(search: str) -> dict | None:
     for suffix in (".NS", ".BO"):
         symbol = search.strip().upper() + suffix
         try:
-            meta = http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
-                            params={"interval": "1d", "range": "5d"}).json()["chart"]["result"][0]["meta"]
+            meta = _chart_meta(symbol)
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             continue
         if meta.get("regularMarketPrice"):
@@ -115,8 +124,7 @@ def find_stock(query: str) -> dict:
 
 def stock_price(symbol: str) -> dict:
     def fetch():
-        meta = http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
-                        params={"interval": "1d", "range": "5d"}).json()["chart"]["result"][0]["meta"]
+        meta = _chart_meta(symbol)
         return {"price": meta["regularMarketPrice"], "previous_close": meta.get("chartPreviousClose")}
     return _cached(f"stock:{symbol}", fetch)
 

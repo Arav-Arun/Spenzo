@@ -9,14 +9,13 @@ from functools import lru_cache
 
 from openai import AsyncOpenAI
 
-from server import brand, core, db, nudges, profile, split
+from server import brand, core, nudges, profile, spend, split
 from server.replies import Reply, goal_sticker, logged, whatsapp_format
 from server.spend import CATEGORIES
 from server.tools import CHAT_TOOLS, EVENTS, schema
 
 log = logging.getLogger("spenzo")
 
-MODEL = core.env("OPENAI_MODEL", "gpt-4.1-mini")
 TRANSCRIBE_MODEL = core.env("OPENAI_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe")
 MAX_STEPS = 6
 QUIET_AFTER = 3   # after this many spends, a plain "chai 20" gets just a ✅ reaction
@@ -78,8 +77,8 @@ What you know about the user: {about}
 Style: plain WhatsApp text, *bold* allowed, no headings, tables or markdown links. Usually
 under 4 lines; lists and summaries can be longer. Rupees as ₹ with Indian grouping (₹1,23,456).
 Never mention tool names or ids. Links and buttons from tools are attached automatically: don't
-paste URLs. To change or delete something, find it with search_transactions first; never ask
-for an id. A message that is only a UPI ID means "make pay links for my debts". If a tool fails,
+paste URLs, except each person's pay_link, which goes in the text for the user to forward. To
+change or delete something, find it with search_transactions first; never ask for an id. A message that is only a UPI ID means "make pay links for my debts". If a tool fails,
 say what to try instead."""
 
 
@@ -143,30 +142,32 @@ def _said_amount(text: str, amount: float) -> bool:
     return False
 
 
-def _expense_count() -> int:
-    return db.value("select count(*) from transactions where phone = %s and kind = 'expense'", core.current_user())
-
-
 # Messages that change something: an amount ("salary 60k"), or a word like paid / settle / save.
 # Answering one of these without a tool call means nothing was saved, so we insist on a tool.
 NEEDS_TOOL = re.compile(r"\d|\b(paid|pay|payed|settle[sd]?|back|wapas|lauta\w*|returned|add|log|set|save|move|"
                         r"delete|remove|undo)\b", re.I)
 
 
+# A spend with more to it ("450 on food, how much is left?", "dinner 3000 split with Riya") needs
+# the model's second turn; answering with just the ✅ would drop the rest.
+MORE_TO_DO = re.compile(r"\?|\b(split|share[ds]?|each|owes?|how much|kitna|bacha)\b", re.I)
+
+
+async def _ask(messages: list[dict], tool_choice: str):
+    resp = await _client().chat.completions.create(model=core.OPENAI_MODEL, messages=messages, tools=SCHEMAS,
+                                                   max_tokens=800, temperature=0.3, tool_choice=tool_choice)
+    return resp.choices[0].message
+
+
 async def _think(messages: list[dict], text: str = "", fast: bool = True) -> tuple[Reply, set[str]]:
     events: set[str] = set()
     link, buttons, png, sticker = None, [], None, ""
     for step in range(MAX_STEPS):
-        choice = "none" if step == MAX_STEPS - 1 else "auto"
-        resp = await _client().chat.completions.create(
-            model=MODEL, messages=messages, tools=SCHEMAS, max_tokens=800, temperature=0.3, tool_choice=choice)
-        msg = resp.choices[0].message
+        msg = await _ask(messages, "none" if step == MAX_STEPS - 1 else "auto")
         if step == 0 and not msg.tool_calls and NEEDS_TOOL.search(text):
             # "salary 60k", "Arav paid me back": answering without a tool means nothing was saved.
             # Ask again, requiring a tool.
-            resp = await _client().chat.completions.create(
-                model=MODEL, messages=messages, tools=SCHEMAS, max_tokens=800, temperature=0.3, tool_choice="required")
-            msg = resp.choices[0].message
+            msg = await _ask(messages, "required")
         if not msg.tool_calls:
             return Reply(whatsapp_format(msg.content or "Sorry, I didn't catch that."), buttons, link,
                          png=png, sticker=sticker), events
@@ -184,7 +185,9 @@ async def _think(messages: list[dict], text: str = "", fast: bool = True) -> tup
                 link = result.get("_link", link)
                 buttons = result.get("_buttons", buttons)
                 png = result.get("_image", png)
-                sticker = _sticker(call.function.name, call.function.arguments, result) or sticker
+                # In a thread: checking for "everyone settled" queries the database.
+                sticker = await asyncio.to_thread(_sticker, call.function.name, call.function.arguments, result) \
+                    or sticker
             messages.append({"role": "tool", "tool_call_id": call.id, "content": _for_model(result)})
 
         # A plain "spent X on Y" needs no second model call.
@@ -202,14 +205,13 @@ async def reply(text: str, image: tuple[bytes, str] | None = None, *, forwarded:
     if image:
         data, mime = image
         content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}})
-    history = await asyncio.to_thread(profile.history)
-    messages = [{"role": "system", "content": await asyncio.to_thread(_system)}, *history,
-                {"role": "user", "content": content}]
+    system, history = await asyncio.gather(asyncio.to_thread(_system), asyncio.to_thread(profile.history))
+    messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": content}]
 
-    answer, events = await _think(messages, text, fast=not forwarded)
+    answer, events = await _think(messages, text, fast=not forwarded and not MORE_TO_DO.search(text))
     nudge = await asyncio.to_thread(nudges.next_nudge, events)
     if answer.logged and not nudge and quiet_ok and not image and not forwarded and _said_amount(text, answer.logged):
-        count = await asyncio.to_thread(_expense_count)
+        count = await asyncio.to_thread(spend.expense_count)
         if count > QUIET_AFTER:
             await asyncio.to_thread(profile.save_exchange, text, answer.text)
             if await asyncio.to_thread(nudges.once, "tip:quiet", "once"):

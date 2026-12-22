@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from difflib import SequenceMatcher
 
-from server import db, markets
-from server.core import check_date, current_user, today
+from server import db, markets, split
+from server.core import check_date, current_user, percent, today
 
 FUND_WORDS = ("fund", "flexi cap", "large cap", "mid cap", "small cap", "elss", "index", "direct", "growth")
 
@@ -18,7 +18,7 @@ def _goal(name: str) -> dict:
     # An exact name beats a partial one; ties go to the oldest goal, so the same goal wins every time.
     found = db.row("select * from goals where phone = %s and name ilike %s "
                    "order by lower(name) = lower(%s) desc, created_at, id limit 1",
-                   current_user(), f"%{name.strip()}%", " ".join(name.split()))
+                   current_user(), db.like(name), " ".join(name.split()))
     if not found:
         names = ", ".join(g["name"] for g in _goals()) or "none yet"
         raise ValueError(f"No goal called '{name}'. Your goals: {names}.")
@@ -31,7 +31,7 @@ def _goals() -> list[dict]:
 
 def _progress(g: dict) -> dict:
     out = {"name": g["name"], "target": g["target"], "saved": g["saved"],
-           "pct": round(100 * g["saved"] / g["target"]), "left": round(max(g["target"] - g["saved"], 0), 2),
+           "pct": percent(g["saved"], g["target"]), "left": round(max(g["target"] - g["saved"], 0), 2),
            "deadline": g["deadline"]}
     if g["deadline"] and g["saved"] < g["target"]:
         start = date.fromisoformat(str(g["created_at"])[:10])
@@ -118,7 +118,7 @@ def add_investment(name: str, quantity: float, avg_price: float = 0, kind: str =
     found = markets.find_fund(name) if kind == "mutual_fund" else markets.find_stock(name)
     db.execute("insert into holdings (phone, kind, symbol, name, quantity, avg_price) values (%s, %s, %s, %s, %s, %s) "
                "on conflict (phone, kind, symbol) do update set quantity = excluded.quantity, "
-               "avg_price = excluded.avg_price, name = excluded.name",
+               "avg_price = coalesce(excluded.avg_price, holdings.avg_price), name = excluded.name",
                current_user(), kind, found["symbol"], found["name"], quantity, avg_price or None)
     return {"added": found["name"], "kind": kind, "quantity": quantity}
 
@@ -127,7 +127,7 @@ def remove_investment(name: str) -> dict:
     """Stop tracking a holding (sold, or added by mistake)."""
     gone = db.row("delete from holdings where id = (select id from holdings where phone = %s and "
                   "(name ilike %s or symbol ilike %s) order by created_at limit 1) returning name",
-                  current_user(), f"%{name}%", f"%{name}%")
+                  current_user(), db.like(name), db.like(name))
     if not gone:
         raise ValueError(f"No holding matching '{name}'.")
     return {"removed": gone["name"]}
@@ -184,8 +184,7 @@ def portfolio() -> dict:
 def net_worth() -> dict:
     """Everything the user owns minus what they owe: goal savings + investments +
     money friends owe them − money they owe friends."""
-    from server.split import list_debts
-    debts = list_debts()
+    debts = split.list_debts()
     parts = {"goal_savings": round(sum(g["saved"] for g in _goals()), 2),
              "investments": portfolio().get("value", 0),
              "owed_to_you": debts["total_owed_to_you"], "you_owe": -debts["total_you_owe"]}

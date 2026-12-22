@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from weakref import WeakValueDictionary
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,6 +28,9 @@ app.include_router(api.router)
 
 _background: set[asyncio.Task] = set()
 _seen: dict[str, float] = {}   # Meta can deliver a webhook twice; answer each message once
+# One message at a time per person, in order: "undo" must see the spend before it, and a PDF's
+# password must find the PDF already waiting rather than go to the AI. Unused locks clean themselves up.
+_turns: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 # "chai 20", "uber 260": often answered with just a ✅ reaction, so no typing dots for these.
 QUICK_SPEND = re.compile(r"^\s*[^\d\s][^\d]{0,30}\s\d[\d,.]*\s*k?\s*$|^\s*\d[\d,.]*\s*k?\s+[^\d]{1,30}$", re.I)
 SEEN_SECONDS = 3600
@@ -49,6 +53,11 @@ def _first_time(message_id: str) -> bool:
 
 
 async def handle(m: dict) -> None:
+    async with _turns.setdefault(m["phone"], asyncio.Lock()):
+        await _handle(m)
+
+
+async def _handle(m: dict) -> None:
     try:
         _spawn(whatsapp.typing(m["id"], show=not QUICK_SPEND.match(m["text"]) or m["type"] != "text"))
         msg = Incoming(phone=m["phone"], name=m["name"], text=m["text"], button_id=m["button_id"],

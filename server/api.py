@@ -1,10 +1,9 @@
 """Dashboard API. Every call needs a session from POST /api/session (see auth.py)."""
 import csv
 import io
-from datetime import date, timedelta
+from collections import Counter
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from server import auth, core, db, profile, save, spend, split
@@ -48,23 +47,20 @@ def start_session(body: SessionRequest):
 def overview(request: Request, month: str = ""):
     _signed_in(request)
     start, end = _month(month)
-    rows = spend.list_transactions(start, end, kind="expense")
-    days: dict[str, float] = {}
+    rows = spend.between(start, end)
+    days = Counter()
     for r in rows:
-        days[r["date"]] = days.get(r["date"], 0) + r["amount"]
-    d, last = date.fromisoformat(start), date.fromisoformat(end)
-    daily = []
-    while d <= last:
-        daily.append({"date": d.isoformat(), "spent": round(days.get(d.isoformat(), 0), 2)})
-        d += timedelta(days=1)
+        if r["kind"] == "expense":
+            days[r["date"]] += r["amount"]
+    daily = [{"date": f"{start[:8]}{d:02d}", "spent": round(days[f"{start[:8]}{d:02d}"], 2)}
+             for d in range(1, int(end[8:]) + 1)]
     user = profile.get() or {}
     return {
         "name": user.get("name", ""), "month": start[:7],
-        "summary": spend.summarize(start, end), "daily": daily,
+        "summary": spend.totals(start, end), "daily": daily,
         "budgets": spend.budget_status() if start == month_range()[0] else [],
         "goals": save.goals_status(), "debts": split.list_debts(),
-        "recent": sorted(rows + spend.list_transactions(start, end, kind="income"),
-                         key=lambda r: (r["date"], r["id"]), reverse=True)[:50],
+        "recent": rows[::-1],
     }
 
 
@@ -92,5 +88,5 @@ def export(request: Request):
     writer.writerow(["date", "kind", "amount", "category", "description", "note", "tags"])
     for r in rows:
         writer.writerow([r["date"], r["kind"], r["amount"], r["category"], r["description"], r["note"], " ".join(r["tags"] or [])])
-    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
-                             headers={"Content-Disposition": "attachment; filename=spenzo.csv"})
+    return Response(buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=spenzo.csv"})

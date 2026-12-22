@@ -3,7 +3,7 @@
 
 -- Who the user is and what Spenzo remembers about them.
 create table if not exists users (
-  phone           text primary key,             -- +919876543210, or 'local' on an unlinked desktop
+  phone           text primary key,             -- +919876543210
   name            text default '',
   monthly_income  numeric,
   salary_day      int check (salary_day between 1 and 31),

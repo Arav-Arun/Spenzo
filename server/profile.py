@@ -1,4 +1,5 @@
 """The user: profile, long-term memory, chat history, privacy controls."""
+import secrets
 from datetime import timedelta
 
 from server import db
@@ -14,19 +15,25 @@ def get() -> dict | None:
     return db.row("select * from users where phone = %s", current_user())
 
 
-def ensure(name: str = "") -> tuple[dict, bool]:
-    """The user's row, creating it on first contact. Returns (user, is_new)."""
-    created = db.row("insert into users (phone, name) values (%s, %s) on conflict (phone) do nothing returning *",
-                     current_user(), name.strip())
-    return (created, True) if created else (get(), False)
+def register(name: str = "") -> bool:
+    """Create the user's row on first contact. True if they're new."""
+    # A random session_version, so a browser signed in before "delete my data" can't open a new account.
+    return db.value("insert into users (phone, name, session_version) values (%s, %s, %s) "
+                    "on conflict (phone) do nothing returning true",
+                    current_user(), name.strip(), secrets.randbelow(2**30)) is not None
+
+
+def ensure() -> dict:
+    """The user's row, creating it if needed."""
+    register()
+    return get()
 
 
 def remember(fact: str = "", name: str = "", monthly_income: float = 0, salary_day: int = 0) -> dict:
     """Save something worth knowing next time: the user's name, monthly income, salary day
     (1–31), or a short fact ("Riya is my flatmate", "saving for a bike"). Use it whenever the
     user tells you something like this; don't ask permission."""
-    user, _ = ensure()
-    facts = user["facts"] or []
+    facts = ensure()["facts"] or []
     if fact.strip():
         facts = ([f for f in facts if f.lower() != fact.strip().lower()] + [fact.strip()])[-MAX_FACTS:]
     return db.row(
@@ -39,20 +46,19 @@ def remember(fact: str = "", name: str = "", monthly_income: float = 0, salary_d
 
 def forget(fact: str) -> dict:
     """Forget a saved fact."""
-    user, _ = ensure()
-    facts = [f for f in user["facts"] or [] if fact.lower() not in f.lower()]
+    facts = [f for f in ensure()["facts"] or [] if fact.lower() not in f.lower()]
     return db.row("update users set facts = %s where phone = %s returning facts", db.Jsonb(facts), current_user())
 
 
 def set_nudges(on: bool) -> dict:
     """Turn Spenzo's nudges (budget warnings, goal reminders, tips) on or off."""
-    ensure()
+    register()
     return db.row("update users set nudges = %s where phone = %s returning nudges", on, current_user())
 
 
 def sign_out_everywhere() -> dict:
     """Sign out of the Spenzo dashboard on every browser."""
-    ensure()
+    register()
     return db.row("update users set session_version = session_version + 1 where phone = %s "
                   "returning session_version", current_user())
 

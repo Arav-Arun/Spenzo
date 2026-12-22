@@ -27,7 +27,7 @@ flowchart LR
     CONV -->|"button taps"| REPLIES["replies.py · no AI"]
     CONV -->|"text · photo · voice · PDF"| AGENT["agent.py · GPT tool loop"]
     AGENT --> TOOLS["tools.py"]
-    API --> TOOLS
+    API --> SPEND & SPLIT & SAVE
     TOOLS --> SPEND["spend.py"] & SPLIT["split.py"] & SAVE["save.py"] & SEE["insights.py"]
     SPEND & SPLIT & SAVE & SEE --> DB[("Postgres · Neon")]
 ```

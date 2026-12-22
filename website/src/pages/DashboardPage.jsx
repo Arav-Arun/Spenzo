@@ -8,6 +8,10 @@ import { monthLabel, shiftMonth } from '../lib/format';
 
 const thisMonth = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 
+const Loading = ({ children, className = '' }) => (
+  <div className={`flex flex-col items-center gap-3 font-sans text-muted ${className}`}><Mascot pose="nap" className="h-24 w-24" />{children}</div>
+);
+
 function SignIn({ error }) {
   return (
     <main className="flex min-h-screen items-center justify-center px-4">
@@ -27,19 +31,23 @@ function SignIn({ error }) {
 }
 
 export default function DashboardPage() {
-  const [signedIn, setSignedIn] = useState(Boolean(session()));
+  // Arriving from WhatsApp: /app#t=<link token>. Swap it for a session before loading anything,
+  // so an older session in this browser can't answer first.
+  const [token] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('t'));
+  const [opening, setOpening] = useState(Boolean(token));
+  const [signedIn, setSignedIn] = useState(!token && Boolean(session()));
   const [error, setError] = useState('');
   const [month, setMonth] = useState(thisMonth());
   const [data, setData] = useState(null);
   const [portfolio, setPortfolio] = useState(null);
 
-  // Arriving from WhatsApp: /app#t=<one-time token>
   useEffect(() => {
-    const token = new URLSearchParams(window.location.hash.slice(1)).get('t');
     if (!token) return;
     window.history.replaceState(null, '', '/app');
-    signIn(token).then(() => setSignedIn(true)).catch((e) => setError(e.message));
-  }, []);
+    signIn(token)
+      .catch((e) => { if (!session()) setError(e.message); })   // an old link, but still signed in: carry on
+      .finally(() => { setSignedIn(Boolean(session())); setOpening(false); });
+  }, [token]);
 
   // Load the month; bump `reload` to fetch it again. Dimmed while what's shown isn't the latest.
   const [reload, setReload] = useState(0);
@@ -56,14 +64,20 @@ export default function DashboardPage() {
     return () => { current = false; };
   }, [signedIn, month, reload]);
   useEffect(() => {
-    if (signedIn) getPortfolio().then(setPortfolio).catch(() => setPortfolio({ holdings: [], facts: [], mix_pct: {} }));
+    if (signedIn) getPortfolio().then(setPortfolio).catch(() => setPortfolio({ failed: true }));
   }, [signedIn]);
 
+  if (opening) return <Loading className="min-h-screen justify-center">Signing you in…</Loading>;
   if (!signedIn) return <SignIn error={error} />;
 
   const remove = async (id) => {
-    await deleteTransaction(id);
-    setReload((n) => n + 1);
+    try {
+      await deleteTransaction(id);
+      setReload((n) => n + 1);
+    } catch (e) {
+      setError(e.message);
+      if (!session()) setSignedIn(false);
+    }
   };
   const isCurrent = month >= thisMonth();
 
@@ -101,7 +115,7 @@ export default function DashboardPage() {
           </div>
         </div>
         {data ? <div className={loading ? 'opacity-60 transition-opacity' : ''}><Dashboard data={data} portfolio={portfolio} onDelete={remove} /></div>
-          : <div className="flex flex-col items-center gap-3 py-20 text-muted"><Mascot pose="nap" className="h-24 w-24" />Loading your month…</div>}
+          : !error && <Loading className="py-20">Loading your month…</Loading>}
       </main>
     </div>
   );

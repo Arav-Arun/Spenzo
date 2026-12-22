@@ -8,14 +8,18 @@ import io
 import re
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlparse
 
 from PIL import Image, ImageDraw, ImageFont
+
+from server import brand
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets" / "cards"
 PAPER, CARD, INK, MUTED, LINE = "#F3F6F0", "#FFFFFF", "#0E2A1F", "#56675D", "#DAE3D8"
 LEAF, LEAF_DEEP, LEAF_SOFT, MANGO = "#2E9E47", "#1D7533", "#E3F2DF", "#FFB627"
 NIGHT, NIGHT_TILE, PAPER_DIM = "#0E2A1F", "#173B2C", "#B9CBBE"
 W = 1080
+SITE = urlparse(brand.WEB_URL).netloc.removeprefix("www.")   # spenzo.aravarun.in
 
 
 @lru_cache(maxsize=64)
@@ -86,14 +90,13 @@ def _frame(title: str, subtitle: str, total: str, height: int) -> tuple[Image.Im
     text(d, (96, 226), total, font(76, 800, True), LEAF_DEEP)
     icon = mascot("icon")
     im.paste(icon, (W - 96 - icon.width, 96), icon)
-    text(d, (W - 96, height - 104), "spenzo.aravarun.in", font(26, 600), MUTED, anchor="r")
-    text(d, (96, height - 104), "Spenzo", font(28, 800, True), LEAF_DEEP)
+    text(d, (W - 96, height - 104), SITE, font(26, 600), MUTED, anchor="r")
+    text(d, (96, height - 104), brand.NAME, font(28, 800, True), LEAF_DEEP)
     return im, d
 
 
 def bars(title: str, subtitle: str, total: str, rows: list[tuple[str, float]]) -> bytes:
     """Horizontal bars, biggest first: spending by category or by merchant."""
-    rows = rows[:8]
     height = 420 + 112 * len(rows) + 120
     im, d = _frame(title, subtitle, total, height)
     top = max((v for _, v in rows), default=1) or 1
@@ -147,8 +150,7 @@ def columns(title: str, subtitle: str, total: str, labels: list[str],
 
 
 def wrapped(month: str, total: str, line: str, tiles: list[tuple[str, str, str]]) -> bytes:
-    """The month in one shareable card: a dark card with Baaz, the total and up to six tiles."""
-    tiles = tiles[:6]
+    """The month in one shareable card: a dark card with Baaz, the total and its tiles."""
     rows = (len(tiles) + 1) // 2
     top = 640
     height = top + rows * 250 + 190
@@ -156,7 +158,7 @@ def wrapped(month: str, total: str, line: str, tiles: list[tuple[str, str, str]]
     d = ImageDraw.Draw(im)
     baaz = mascot("celebrate")
     im.paste(baaz, (W - baaz.width + 40, 40), baaz)
-    text(d, (80, 96), "SPENZO WRAPPED", font(30, 800, True), MANGO)
+    text(d, (80, 96), f"{brand.NAME.upper()} WRAPPED", font(30, 800, True), MANGO)
     text(d, (80, 146), month, font(80, 800, True), PAPER)
     text(d, (80, 330), total, font(118, 800, True), "#FFFFFF")
     y = 480
@@ -171,8 +173,8 @@ def wrapped(month: str, total: str, line: str, tiles: list[tuple[str, str, str]]
         text(d, (x + 36, ty + 32), label.upper(), font(24, 700), MANGO)
         text(d, (x + 36, ty + 76), fit(value, font(50, 800, True), int(tile_w - 72)), font(50, 800, True), PAPER)
         text(d, (x + 36, ty + 150), fit(detail, font(28, 500), int(tile_w - 72)), font(28, 500), PAPER_DIM)
-    text(d, (80, height - 118), "Get yours: say hi to Spenzo on WhatsApp", font(30, 600), PAPER)
-    text(d, (80, height - 74), "spenzo.aravarun.in", font(28, 500), PAPER_DIM)
+    text(d, (80, height - 118), f"Get yours: say hi to {brand.NAME} on WhatsApp", font(30, 600), PAPER)
+    text(d, (80, height - 74), SITE, font(28, 500), PAPER_DIM)
     return png(im)
 
 

@@ -16,18 +16,18 @@ import secrets
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from functools import lru_cache
 
 from openai import OpenAI
 from pypdf import PdfReader
 
 from server import db, save
-from server.core import check_date, current_user, env
+from server.core import OPENAI_MODEL, check_date, current_user
 from server.replies import Reply, inr, logged
 from server.spend import CATEGORIES, FIELDS
 
 log = logging.getLogger("spenzo")
 
-MODEL = env("OPENAI_MODEL", "gpt-4.1-mini")
 MAX_PAGES, CHUNK_CHARS = 40, 12_000
 LOCK_MINUTES = 10
 INCOME = ["Salary", "Freelance", "Refund", "Interest", "Gift", "Other income"]
@@ -79,6 +79,7 @@ invested (cost value; 0 if not shown). Otherwise an empty list.
 Never invent rows. If the text is cut off, return the rows you can read."""
 
 
+@lru_cache
 def _client() -> OpenAI:
     return OpenAI()
 
@@ -111,7 +112,7 @@ def _chunks(text: str) -> list[str]:
 def _extract(chunk: str, part: int, parts: int) -> dict:
     note = f"\n\n(This is part {part} of {parts} of the document.)" if parts > 1 else ""
     resp = _client().chat.completions.create(
-        model=MODEL, temperature=0, max_tokens=16_000,
+        model=OPENAI_MODEL, temperature=0, max_tokens=16_000,
         response_format={"type": "json_schema", "json_schema": {"name": "document", "strict": True, "schema": SCHEMA}},
         messages=[{"role": "system", "content": PROMPT.format(expense=", ".join(CATEGORIES), income=", ".join(INCOME))},
                   {"role": "user", "content": chunk + note}])
@@ -134,26 +135,25 @@ def extract(text: str) -> dict:
 
 def save_transactions(rows: list[dict], source: str) -> dict:
     """Insert statement rows, skipping ones the user already logged and non-spending moves."""
-    keep, skipped, bad = [], Counter(), 0
+    keep, days, skipped, unreadable = [], [], Counter(), 0
     for t in rows:
         try:
             check_date(t["date"], past_days=1100)
         except ValueError:
-            bad += 1
+            unreadable += 1
             continue
         if t["amount"] <= 0:
-            bad += 1
-        elif t["skip"] != "no":
-            skipped[t["skip"]] += 1
-        else:
+            unreadable += 1
+            continue
+        days.append(t["date"])
+        if t["skip"] == "no":
             keep.append(t)
-    if not keep:
-        return {"added": [], "already_had": 0, "skipped": dict(skipped), "unreadable": bad}
+        else:
+            skipped[t["skip"]] += 1
 
-    dates = sorted(t["date"] for t in keep)
     existing = Counter((r["kind"], r["date"], round(r["amount"], 2)) for r in db.rows(
         "select kind, date, amount from transactions where phone = %s and date between %s and %s",
-        current_user(), dates[0], dates[-1]))
+        current_user(), min(days), max(days))) if keep else Counter()
     added, already = [], 0
     with db.transaction():
         for t in keep:
@@ -169,7 +169,8 @@ def save_transactions(rows: list[dict], source: str) -> dict:
                 f"insert into transactions (phone, date, kind, amount, category, description, source) "
                 f"values (%s, %s, %s, %s, %s, %s, %s) returning {FIELDS}",
                 current_user(), t["date"], kind, round(t["amount"], 2), category, t["description"].strip()[:80], source))
-    return {"added": added, "already_had": already, "skipped": dict(skipped), "unreadable": bad}
+    return {"added": added, "already_had": already, "skipped": dict(skipped), "unreadable": unreadable,
+            "days": sorted(days)}
 
 
 def save_holdings(rows: list[dict]) -> dict:
@@ -189,9 +190,8 @@ def save_holdings(rows: list[dict]) -> dict:
 # --- Replies ----------------------------------------------------------------------
 
 
-def _period(rows: list[dict]) -> str:
-    days = sorted(date.fromisoformat(r["date"]) for r in rows)
-    first, last = days[0], days[-1]
+def _period(days: list[str]) -> str:
+    first, last = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
     return first.strftime("%-d %b") + (f" – {last.strftime('%-d %b')}" if last != first else "")
 
 
@@ -207,7 +207,7 @@ def summary(doc: dict, filename: str) -> Reply:
         if not result["added"]:
             return Reply("I found holdings in that statement but couldn't match them to live prices. "
                          "Try sending a screenshot of your holdings instead.")
-        lines = [f"📈 *{name}*: added {len(result['added'])} holdings to your portfolio."]
+        lines = [f"📈 *{name}*: added {_n(len(result['added']), 'holding')} to your portfolio."]
         if result["failed"]:
             lines.append(f"Couldn't price: {', '.join(result['failed'][:3])}.")
         lines.append("Ask *how are my investments doing?* to see them at today's prices.")
@@ -220,14 +220,16 @@ def summary(doc: dict, filename: str) -> Reply:
         result = save_transactions(doc["transactions"], source=None)
         if result["added"]:
             return logged(result["added"][0])
-        return Reply("Looks like you already logged that one 👍")
+        if result["already_had"]:
+            return Reply("Looks like you already logged that one 👍")
+        return Reply("I couldn't read the date and amount on that one. Just tell me, like *lunch 180*.")
 
     batch = "stmt:" + secrets.token_hex(4)
     result = save_transactions(doc["transactions"], source=batch)
     added = result["added"]
     spent = [t for t in added if t["kind"] == "expense"]
     income = [t for t in added if t["kind"] == "income"]
-    lines = [f"📄 *{name}* · {_period(doc['transactions'])}"]
+    lines = [f"📄 *{name}*" + (f" · {_period(result['days'])}" if result["days"] else "")]
     if added:
         parts = [f"{_n(len(spent), 'spend')} ({inr(round(sum(t['amount'] for t in spent)))})"] if spent else []
         parts += [f"{_n(len(income), 'credit')} ({inr(round(sum(t['amount'] for t in income)))})"] if income else []
@@ -237,11 +239,14 @@ def summary(doc: dict, filename: str) -> Reply:
                  for r, n in result["skipped"].items()]
     if left_out:
         lines.append("Left out " + ", ".join(left_out) + ".")
+    if result["unreadable"]:
+        lines.append(f"I couldn't read {_n(result['unreadable'], 'row')}, so check for anything missing.")
     if spent:
         big = max(spent, key=lambda t: t["amount"])
         lines.append(f"Biggest: {big['description'] or big['category']} {inr(round(big['amount']))}.")
     if not added:
-        return Reply("\n".join([*lines, "Nothing new to add: it's all logged already 👍"]))
+        lines.append("Nothing new to add: it's all logged already 👍" if result["already_had"] else "Nothing to add from this one.")
+        return Reply("\n".join(lines))
     return Reply("\n".join(lines), buttons=[("month", "📊 This month"), (f"undo_import:{batch}", "↩️ Undo import")])
 
 

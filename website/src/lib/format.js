@@ -1,5 +1,4 @@
-// ₹1,23,456 with Indian grouping; paise only when there are any.
-// Whole rupees, except small amounts that have paise (₹12.50).
+// ₹1,23,456 with Indian grouping: whole rupees, except small amounts that have paise (₹12.50).
 export const inr = (n) => `${n < 0 ? '-' : ''}₹${Math.abs(n).toLocaleString('en-IN', { maximumFractionDigits: Math.abs(n) >= 100 ? 0 : 2 })}`;
 export const compactInr = (n) => (Math.abs(n) >= 100000 ? `₹${(n / 100000).toFixed(1).replace(/\.0$/, '')}L`
   : Math.abs(n) >= 1000 ? `₹${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : inr(n));

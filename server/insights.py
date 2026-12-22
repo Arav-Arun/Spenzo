@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import date
 from typing import Literal
 
-from server import cards, db
+from server import cards, db, spend
 from server.core import check_date, current_user, month_range, today
 from server.replies import Reply, inr
 
@@ -16,17 +16,9 @@ def _months_back(day: date, n: int) -> date:
     return date(y, m + 1, 1)
 
 
-def _match(search: str) -> tuple[str, list]:
-    term = search.strip().lower()
-    if not term.strip("*%_ "):
-        return "", []
-    like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    return (" and (description ilike %s or note ilike %s or category ilike %s or %s = any(tags))",
-            [like, like, like, term])
-
-
 def _expenses(start: str, end: str, search: str = "") -> list[dict]:
-    where, params = _match(search)
+    where, params = spend.matching(search)
+    where = f" and {where}" if where else ""
     return db.rows(f"select date, amount, category, description from transactions where phone = %s "
                    f"and kind = 'expense' and date between %s and %s{where}", current_user(), start, end, *params)
 
@@ -47,15 +39,18 @@ def spending_chart(group_by: Literal["category", "merchant", "month", "day"] = "
     last", use group_by='month' with compare_previous_year=True (this year so far against the same
     months last year). The picture is attached to your reply automatically."""
     now = date.fromisoformat(today())
-    if start_date and end_date:
-        start, end = check_date(start_date, future_days=366, past_days=1500), check_date(end_date, future_days=366)
+    if start_date or end_date:   # a missing end is the end of this month; a missing start, the start of end's month
+        end = check_date(end_date or month_range()[1], future_days=366, past_days=1500)
+        start = check_date(start_date or month_range(end)[0], future_days=366, past_days=1500)
     elif group_by == "month":
         start = (date(now.year, 1, 1) if compare_previous_year else _months_back(now, 5)).isoformat()
         end = month_range()[1]
     else:
         start, end = month_range()
+    if group_by == "day" and (date.fromisoformat(end) - date.fromisoformat(start)).days > 62:
+        group_by = "month"   # too many bars to read
     rows = _expenses(start, end, search)
-    if not rows and not compare_previous_year:
+    if not rows and not (compare_previous_year and group_by == "month"):
         raise ValueError(f"No spending{f' matching {search!r}' if search else ''} between {start} and {end}.")
     what = search.strip().title() or "Spending"
     total = sum(r["amount"] for r in rows)
@@ -102,7 +97,7 @@ def spending_chart(group_by: Literal["category", "merchant", "month", "day"] = "
         return result
 
     a, b = date.fromisoformat(start), date.fromisoformat(end)
-    days = [date.fromordinal(o) for o in range(a.toordinal(), min(b, max(now, a)).toordinal() + 1)][:62]
+    days = [date.fromordinal(o) for o in range(a.toordinal(), min(b, max(now, a)).toordinal() + 1)]
     sums = Counter()
     for r in rows:
         sums[r["date"]] += r["amount"]
@@ -172,6 +167,7 @@ def wrapped(month: str = "") -> dict:
     if income > total:
         tiles.append(("Money left", inr(round(income - total)), f"of {inr(round(income))} that came in"))
 
+    tiles = tiles[:6]   # what fits on the card
     line = f"spent across {len(rows)} spends"
     change = _change(total, before)
     if change:

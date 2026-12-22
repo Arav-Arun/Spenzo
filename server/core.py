@@ -10,6 +10,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini")   # chat, bills and statements
+
 IST = timezone(timedelta(hours=5, minutes=30))
 
 http = httpx.Client(timeout=10.0, headers={"User-Agent": "Mozilla/5.0 (Spenzo)"})
@@ -48,6 +50,12 @@ def check_date(day: str, *, future_days: int = 1, past_days: int = 400) -> str:
     return day
 
 
+def percent(part: float, whole: float) -> int:
+    """Rounded, but 100 only once it's really reached: ₹29,900 of ₹30,000 is 99%."""
+    pct = round(100 * part / whole)
+    return min(pct, 99) if part < whole else pct
+
+
 def phone(raw: str) -> str:
     """Normalise any phone format to +<digits> (WhatsApp sends '919876543210')."""
     digits = re.sub(r"\D", "", raw)
@@ -63,7 +71,7 @@ _user: ContextVar[str | None] = ContextVar("spenzo_user", default=None)
 
 
 def current_user() -> str:
-    return _user.get() or "local"   # "local": the terminal simulator before a number is set
+    return _user.get() or "local"   # "local": code run without a sender, never a real user
 
 
 def set_user(raw_phone: str) -> None:

@@ -9,9 +9,9 @@
 Numbers come back as float and dates as 'YYYY-MM-DD' strings, so the rest of the
 code (and the JSON it returns) never deals with Decimal or date objects.
 """
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import lru_cache
 
 from psycopg import Connection
 from psycopg.rows import dict_row
@@ -22,9 +22,11 @@ from psycopg_pool import ConnectionPool
 
 from server.core import env
 
-__all__ = ["Jsonb", "execute", "row", "rows", "transaction", "use_url", "value"]
+__all__ = ["Jsonb", "execute", "like", "row", "rows", "transaction", "use_url", "value"]
 
 _url_override: str | None = None
+_pools: dict[str, ConnectionPool] = {}
+_pools_lock = threading.Lock()
 _in_transaction: ContextVar[Connection | None] = ContextVar("spenzo_tx", default=None)
 
 
@@ -33,14 +35,17 @@ def _configure(conn: Connection) -> None:
     conn.adapters.register_loader("date", TextLoader)
 
 
-@lru_cache
 def _pool(url: str) -> ConnectionPool:
     # prepare_threshold=None: Neon's and Supabase's poolers don't support prepared statements.
     # Neon's free tier suspends an idle database and closes its connections, so test each
     # connection before handing it out (check) and retire idle ones before Neon does (max_idle).
-    return ConnectionPool(url, min_size=1, max_size=5, open=True, configure=_configure,
-                          check=ConnectionPool.check_connection, max_idle=120,
-                          kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": None})
+    with _pools_lock:   # the first requests can arrive together on several threads
+        if url not in _pools:
+            _pools[url] = ConnectionPool(
+                url, min_size=1, max_size=5, open=True, configure=_configure,
+                check=ConnectionPool.check_connection, max_idle=120,
+                kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": None})
+        return _pools[url]
 
 
 def _url() -> str:
@@ -100,7 +105,14 @@ def execute(sql: str, *params) -> int:
         return conn.execute(sql, params or None).rowcount
 
 
+def like(term: str) -> str:
+    """An ILIKE pattern for text containing `term`, with any % or _ in it taken literally."""
+    escaped = term.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def close() -> None:
-    for pool in [_pool(u) for u in {_url_override, env("DATABASE_URL")} if u]:
-        pool.close()
-    _pool.cache_clear()
+    """Close the pools that were opened (never opens one just to close it)."""
+    with _pools_lock:
+        while _pools:
+            _pools.popitem()[1].close()

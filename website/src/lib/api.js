@@ -16,12 +16,17 @@ async function call(path, options = {}) {
     ...options,
     headers: { 'Content-Type': 'application/json', ...(session() ? { Authorization: `Bearer ${session()}` } : {}), ...options.headers },
   });
-  if (res.status === 401) { signOut(); throw new Error((await res.json().catch(() => ({}))).detail || 'Please sign in again.'); }
+  if (res.status === 401) {
+    // An expired link says nothing about the session this browser already has, so only drop
+    // the session when it's the session that was refused.
+    if (path !== '/api/session') signOut();
+    throw new Error((await res.json().catch(() => ({}))).detail || 'Please sign in again.');
+  }
   if (!res.ok) throw new Error(`Something went wrong (${res.status}). Try again in a moment.`);
   return res;
 }
 
-// Swap the one-time link token from WhatsApp for a 30-day session.
+// Swap the 15-minute link token from WhatsApp for a 30-day session.
 export async function signIn(token) {
   const data = await (await call('/api/session', { method: 'POST', body: JSON.stringify({ token }) })).json();
   memorySession = data.session;

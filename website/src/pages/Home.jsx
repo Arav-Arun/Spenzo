@@ -42,22 +42,15 @@ const FAQ = [
   ['How do I delete my data?', 'Send “delete my data” on WhatsApp and tap Yes. It’s permanent.'],
 ];
 
-function Section({ id, title, intro, children, className = '' }) {
+function Section({ id, title, intro, children }) {
   return (
-    <section id={id} className={`mx-auto max-w-6xl px-4 py-16 sm:px-6 md:py-24 ${className}`}>
-      {title && <h2 className="max-w-2xl text-3xl font-extrabold md:text-[2.6rem] md:leading-tight">{title}</h2>}
+    <section id={id} className="mx-auto max-w-6xl px-4 py-16 sm:px-6 md:py-24">
+      <h2 className="max-w-2xl text-3xl font-extrabold md:text-[2.6rem] md:leading-tight">{title}</h2>
       {intro && <p className="mt-4 max-w-2xl text-lg leading-relaxed text-muted">{intro}</p>}
-      <div className={title ? 'mt-12' : ''}>{children}</div>
+      <div className="mt-12">{children}</div>
     </section>
   );
 }
-
-const WhatsAppButton = ({ label = 'Say hi on WhatsApp' }) => (
-  <a href={whatsappLink('Hi')} target="_blank" rel="noreferrer"
-    className="squircle inline-flex items-center justify-center gap-2 border border-leaf-deep bg-leaf-deep px-6 py-4 font-medium text-white shadow-sm transition-colors hover:bg-ink">
-    <WhatsAppIcon size={19} /> {label} <ArrowRight size={17} />
-  </a>
-);
 
 export default function Home() {
   return (
@@ -71,7 +64,10 @@ export default function Home() {
             {NAME} is your money buddy on WhatsApp. Track what you spend, split bills with friends, save for goals and
             keep an eye on your investments, all just by chatting.
           </p>
-          <WhatsAppButton />
+          <a href={whatsappLink()} target="_blank" rel="noreferrer"
+            className="squircle inline-flex items-center justify-center gap-2 border border-leaf-deep bg-leaf-deep px-6 py-4 font-medium text-white shadow-sm transition-colors hover:bg-ink">
+            <WhatsAppIcon size={19} /> Say hi on WhatsApp <ArrowRight size={17} />
+          </a>
         </div>
         {/* The chat in front, and the dashboard it opens on a second phone behind (a real screenshot of /app). */}
         <div className="relative isolate mx-auto w-fit lg:h-[720px] lg:w-[540px]">
@@ -115,20 +111,18 @@ export default function Home() {
         </div>
       </Section>
 
-      <div>
-        <Section id="faq" title="Questions people ask">
-          <div className="grid items-start gap-3 md:grid-cols-2">
-            {FAQ.map(([q, a]) => (
-              <details key={q} className="group rounded-2xl border border-line bg-card p-5 open:border-leaf">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-semibold">
-                  {q}<span className="text-xl leading-none text-leaf transition-transform group-open:rotate-45">+</span>
-                </summary>
-                <p className="mt-3 leading-relaxed text-muted">{a}</p>
-              </details>
-            ))}
-          </div>
-        </Section>
-      </div>
+      <Section id="faq" title="Questions people ask">
+        <div className="grid items-start gap-3 md:grid-cols-2">
+          {FAQ.map(([q, a]) => (
+            <details key={q} className="group rounded-2xl border border-line bg-card p-5 open:border-leaf">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-semibold">
+                {q}<span className="text-xl leading-none text-leaf transition-transform group-open:rotate-45">+</span>
+              </summary>
+              <p className="mt-3 leading-relaxed text-muted">{a}</p>
+            </details>
+          ))}
+        </div>
+      </Section>
 
       <Footer />
     </div>

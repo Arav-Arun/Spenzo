@@ -24,10 +24,6 @@ def once(key: str, period: str) -> bool:
                   "on conflict do nothing returning key", current_user(), key, period) is not None
 
 
-def _expense_count() -> int:
-    return db.value("select count(*) from transactions where phone = %s and kind = 'expense'", current_user())
-
-
 def _budget_nudges(events: set[str]) -> Reply | None:
     if "expense" not in events:
         return None
@@ -98,9 +94,12 @@ def _overdue_friend() -> Reply | None:
 
 
 def _tips(events: set[str]) -> Reply | None:
-    if "expense" in events and _expense_count() >= 3 and once("tip:dashboard", "once"):
+    if "expense" not in events:
+        return None
+    count = spend.expense_count()
+    if count >= 3 and once("tip:dashboard", "once"):
         return Reply("Want to see where it's all going?", link=("📊 Open dashboard", auth.dashboard_url()))
-    if "expense" in events and _expense_count() >= 15 and not spend.budget_status() and once("tip:budget", "once"):
+    if count >= 15 and not spend.budget_status() and once("tip:budget", "once"):
         top = spend.summarize()["by_category"]
         if top:
             cat = top[0]["category"]

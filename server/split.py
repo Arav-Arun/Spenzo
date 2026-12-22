@@ -11,9 +11,13 @@ DIRECTIONS = ("they_owe", "i_owe")
 PLACEHOLDER = re.compile(r"^(friend|person|someone|somebody|unknown|other|guest|people|friends)\s*\d*$", re.I)
 
 
+def _squash(person: str) -> str:
+    return " ".join(person.split())
+
+
 def _name(person: str) -> str:
     """A person's name as people write it: "kabir" -> "Kabir", "DJ" stays "DJ"."""
-    person = " ".join(person.split())
+    person = _squash(person)
     if PLACEHOLDER.match(person):
         raise ValueError("The user didn't say who this is. Ask them for the person's name; don't make one up.")
     return person.title() if person.islower() else person
@@ -32,8 +36,8 @@ def balance(person: str) -> dict:
     """Net position with one person: positive = they owe the user."""
     found = db.row("select (array_agg(person order by date, id))[1] as person, coalesce(sum(case when direction = 'they_owe' then amount "
                    "else -amount end), 0) as net from debts where phone = %s and lower(person) = lower(%s)",
-                   current_user(), person.strip())
-    return {"person": found["person"] or person.strip(), "net": round(found["net"], 2)}
+                   current_user(), _squash(person))
+    return {"person": found["person"] or _squash(person), "net": round(found["net"], 2)}
 
 
 def log_debt(person: str, amount: float, reason: str = "", direction: str = "they_owe") -> dict:
@@ -71,16 +75,31 @@ def list_debts(upi_id: str = "") -> dict:
     }
 
 
+def _after_settling(person: str) -> dict:
+    """The person's balance, plus everyone still open, so the reply never quotes an old balance from the chat."""
+    d = list_debts()
+    still_open = [f"{p['person']} owes the user {p['net']:g}" for p in d["they_owe_you"]]
+    still_open += [f"the user owes {p['person']} {p['net']:g}" for p in d["you_owe"]]
+    return balance(person) | {"all_open_debts_now": "; ".join(still_open) or "none: nobody owes anybody, whatever the chat said earlier"}
+
+
 def settle_debt(person: str, amount: float | None = None, direction: str = "they_owe") -> dict:
     """Mark money as paid. direction 'they_owe' = the person paid the user back;
-    'i_owe' = the user paid them. No amount clears it all; otherwise oldest first."""
+    'i_owe' = the user paid them. No amount means all of it, so they're square; otherwise oldest first."""
+    if amount is not None and amount <= 0:
+        raise ValueError("Amount must be more than zero.")
     with db.transaction():
         debts = db.rows("select id, amount from debts where phone = %s and lower(person) = lower(%s) "
-                        "and direction = %s order by date, id for update", current_user(), person.strip(), direction)
+                        "and direction = %s order by date, id for update", current_user(), _squash(person), direction)
         if not debts:
             who = f"{person} doesn't owe you anything" if direction == "they_owe" else f"You don't owe {person} anything"
             raise ValueError(f"{who}.")
         remaining = sum(d["amount"] for d in debts) if amount is None else amount
+        net = balance(person)["net"]
+        if amount is None and (net >= 0 if direction == "they_owe" else net <= 0):
+            # They paid the net amount Spenzo shows, which already counts what's owed the other way.
+            db.execute("delete from debts where phone = %s and lower(person) = lower(%s)", current_user(), _squash(person))
+            return _after_settling(person)
         for d in debts:
             if remaining <= 0:
                 break
@@ -89,4 +108,4 @@ def settle_debt(person: str, amount: float | None = None, direction: str = "they
             else:
                 db.execute("update debts set amount = %s where id = %s", round(d["amount"] - remaining, 2), d["id"])
             remaining -= d["amount"]
-    return balance(person)
+    return _after_settling(person)
