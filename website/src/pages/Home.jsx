@@ -1,13 +1,11 @@
 import { ArrowRight } from 'lucide-react';
 import { NAME, whatsappLink } from '../brand';
-import Dashboard from '../components/Dashboard';
 import Footer from '../components/Footer';
 import Header from '../components/Header';
 import { WhatsAppIcon } from '../components/Icons';
 import Mascot from '../components/Mascot';
 import PhoneChat, { PhoneShot } from '../components/PhoneChat';
 import Highlights from '../components/Highlights';
-import { SAMPLE_OVERVIEW, SAMPLE_PORTFOLIO } from '../lib/sample';
 
 const HERO_CHAT = [
   { me: true, text: 'chai 20', time: '9:12' },
@@ -94,10 +92,10 @@ export default function Home() {
       </Section>
 
       <Section title="Your whole month, one tap away" intro="Every reply has a button that opens your dashboard: spending by day, budgets, goals, friends and investments. No password, ever.">
-        <div className="rounded-3xl border border-line bg-paper p-3 sm:p-6">
-          <h3 className="mb-4 px-1 font-display text-lg font-bold">November 2026</h3>
-          <Dashboard data={SAMPLE_OVERVIEW} portfolio={SAMPLE_PORTFOLIO} />
-        </div>
+        {/* Real screenshots of /app: on a phone for small screens, the Save tab in a browser for wider ones. */}
+        <PhoneShot src="/hero/dashboard.webp" alt={`The ${NAME} dashboard on a phone`} className="mx-auto sm:hidden" />
+        <img src="/hero/dashboard-wide.webp" alt={`The ${NAME} dashboard: goals and investments`} width="1512" height="805"
+          loading="lazy" decoding="async" className="hidden w-full rounded-3xl border border-line shadow-[0_24px_60px_-30px_rgba(14,42,31,0.35)] sm:block" />
       </Section>
 
       <Section title="Your money stays yours">
